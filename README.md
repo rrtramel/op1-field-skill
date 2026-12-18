@@ -115,7 +115,7 @@ Load op1-field. Melancholy but hopeful.
 Note: on current Hermes (v0.20.6), `hermes skills tap add` + install-by-name does not resolve a skill that lives at the repo root — use clone or the direct URL above instead.
 
 ### Requirements
-- **PyYAML** for the compilers (JSON fallback exists but YAML is the real path)
+- **PyYAML** for the compilers and the vibe taxonomy (required)
 - **Pillow** for harmony PNG cards
 
 ```bash
@@ -129,9 +129,9 @@ uv pip install --system pyyaml pillow
 
 ```bash
 cd ~/.hermes/skills/creative/op1-field
-python3 scripts/run_tests.py            # 23/23 sound recipes
+python3 scripts/run_tests.py            # 23/23 sound recipes + 9 validator rejection cases
 python3 scripts/op1_compile.py --selftest
-python3 scripts/run_keys_tests.py       # 74/74 harmony (theory + taxonomy + render)
+python3 scripts/run_keys_tests.py       # 147/147 harmony (theory + spelling + taxonomy + render)
 ```
 
 Manual harmony card:

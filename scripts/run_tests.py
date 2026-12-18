@@ -2,7 +2,7 @@
 """
 run_tests.py — OP-1 Field recipe compiler regression suite.
 
-Loads references/op1_recipe_examples.yaml (20 recipe objects), compiles each one
+Loads references/op1_recipe_examples.yaml (23 recipe objects), compiles each one
 through op1_compile.py's Validator + renderer, and asserts the per-prompt
 acceptance checks from the mega-prompt:
 
@@ -15,12 +15,15 @@ acceptance checks from the mega-prompt:
   - split-range controls include warnings (validator)
   - output remains readable on mobile (line-count budget)
 
+Then runs validator regression cases: known-bad mutations of the examples that
+the validator must REJECT with a specific rule.
+
 Usage:
     python3 run_tests.py            # human report
     python3 run_tests.py --report  # write ../TEST_REPORT.md
 """
 from __future__ import annotations
-import sys, argparse
+import sys, argparse, copy
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -61,6 +64,68 @@ def per_prompt_checks(rec: dict, rendered: str):
     return checks
 
 
+# --------------------------------------------------------------------------
+# Validator regression cases: (name, engine id of the example to mutate,
+# mutation fn on the inner recipe dict, rule the validator must report).
+# --------------------------------------------------------------------------
+def _set_shift(r, v):
+    r["engine"]["shift_params"] = v
+
+
+def _bogus_shift_label(r):
+    r["engine"]["shift_params"]["orange"]["label"] = "BOGUS"
+
+
+def _fake_number_on_graphic_shift(r):
+    r["engine"]["shift_params"]["blue"]["value"] = 42  # OSC 2 is graphic_only
+
+
+def _drop_shift_color(r):
+    del r["engine"]["shift_params"]["grey"]
+
+
+def _blank_label(r):
+    r["engine"]["params"]["blue"]["label"] = ""
+
+
+def _no_envelope(r):
+    r["envelope"] = {}
+
+
+def _blank_attack(r):
+    r["envelope"]["visual_shape"]["blue_attack"] = ""
+
+
+def _no_engine_params(r):
+    r["engine"]["params"] = None
+
+
+NEGATIVE_CASES = [
+    ("dsynth_missing_shift_layer", "dsynth", lambda r: _set_shift(r, None), "dsynth_requires_shift"),
+    ("dsynth_empty_shift_layer", "dsynth", lambda r: _set_shift(r, {}), "dsynth_requires_shift"),
+    ("dsynth_shift_bad_label", "dsynth", _bogus_shift_label, "labels_match_reference"),
+    ("dsynth_shift_fake_number", "dsynth", _fake_number_on_graphic_shift, "graphic_only_no_fake_number"),
+    ("dsynth_shift_missing_color", "dsynth", _drop_shift_color, "shift_param_colors_complete"),
+    ("empty_param_label", "cluster", _blank_label, "labels_match_reference"),
+    ("missing_envelope", "cluster", _no_envelope, "envelope_complete"),
+    ("blank_envelope_cue", "cluster", _blank_attack, "envelope_complete"),
+    ("missing_engine_params", "cluster", _no_engine_params, "engine_param_colors_complete"),
+]
+
+
+def run_negative_cases(recipes, ref):
+    """Each mutation must make the validator fail with the expected rule."""
+    out = []
+    for name, eng_id, mutate, rule in NEGATIVE_CASES:
+        base = next(rec for rec in recipes if rec.get("recipe", rec)["engine"]["id"] == eng_id)
+        rec = copy.deepcopy(base)
+        mutate(rec.get("recipe", rec))
+        ok, _, errs, _ = C.compile_recipe(rec, ref)
+        hit = any(e.startswith(f"[{rule}]") for e in errs)
+        out.append((name, (not ok) and hit, f"want [{rule}], got {errs or 'valid'}"))
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--report", action="store_true", help="Write TEST_REPORT.md")
@@ -98,6 +163,14 @@ def main(argv=None):
     print("-" * 52)
     n_pass = sum(1 for x in rows if x[2] == "PASS")
     print(f"{n_pass}/{len(rows)} passed")
+
+    neg = run_negative_cases(recipes, ref)
+    n_neg = sum(1 for _, ok, _ in neg if ok)
+    print(f"\nValidator regression cases (must be rejected):")
+    for name, ok, detail in neg:
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"  — {detail}"))
+    print(f"{n_neg}/{len(neg)} rejected as expected")
+    all_pass = all_pass and n_neg == len(neg)
 
     if args.report:
         report_lines.append("| # | Prompt | Status | Notes |")

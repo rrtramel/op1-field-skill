@@ -1,5 +1,36 @@
 # Changelog — op1-field
 
+## v3.5.1 — Harmony + validator fixes
+
+### Fixed
+- **Vibe matcher glued words together.** `_norm()` deleted spaces, so every
+  multi-word query became one token: the token-overlap tier never matched
+  ("really sad", "sad and lonely" → no match) and substring hits crossed word
+  boundaries. Punctuation now becomes a space; alias hits must be whole words;
+  ties are ranked by query coverage and alias completeness instead of file
+  order; a vibe covering the whole query beats a partial alias hit
+  ("hopeful melancholy" → melancholy_but_hopeful, not pure_melancholy).
+- **Cards printed chord names that contradicted the numeral.** `V` in A aeolian
+  rendered "V / Em". Numeral case now wins when it disagrees with the scale
+  table on major vs minor (borrowed chord); `vii` → dim and `III` (harmonic
+  minor) → aug still come from the table.
+- **`dreamy_wonder` taxonomy entry** used `ii` in F Lydian; corrected to `II`
+  (G major, the Lydian raised-4th move the entry describes).
+- **Flat keys displayed sharps.** Spelling is now letter-based from the root as
+  written: G dorian → Bb, D phrygian → Eb, D harmonic minor → Bb + C#,
+  `bVII` in C → Bb. Theoretical keys use their enharmonic twin (A# major → Bb).
+- **Recipe validator gaps.** DSynth without a SHIFT layer passed; shift-layer
+  values/labels were never checked; a missing/blank envelope rendered empty
+  ADSR rows; empty param labels passed; `params: null` passed silently.
+- `run_keys_tests.py` no longer pins the taxonomy at exactly 20 vibes.
+- Docs: install guidance in SKILL.md matched to README; PyYAML is documented
+  as required (the "built-in YAML loader" never existed).
+
+### Tests
+- `run_keys_tests.py`: 74 → 147 checks (spelling, scale names, numeral-case and
+  in-scale taxonomy checks, matcher regressions).
+- `run_tests.py`: adds 9 validator rejection cases.
+
 ## v3.5.0 — Harmony guide mode (vibe → key/scale/chords → image)
 
 ### Why

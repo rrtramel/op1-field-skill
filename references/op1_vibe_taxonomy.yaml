@@ -78,7 +78,7 @@ vibes:
     spec:
       root: F
       scale: lydian
-      progression: ["I", "ii", "I", "ii"]
+      progression: ["I", "II", "I", "II"]
       reference: "Yoda's Theme — John Williams; ET (Lydian #4 float)"
     emotion_note: "Lydian #4: no tension to resolve, so it floats forever."
 

@@ -17,8 +17,8 @@ Usage:
 
 Exit codes: 0 = valid & rendered, 1 = validation errors, 2 = usage/IO error.
 
-Stdlib only (json, argparse, sys, pathlib) + a tiny built-in YAML subset loader
-with PyYAML fallback, so it runs anywhere.
+Requires PyYAML: the compiler reference it validates against is YAML. A recipe
+object may be passed as .json, but the reference still needs PyYAML to load.
 """
 from __future__ import annotations
 import sys, json, argparse
@@ -108,7 +108,8 @@ class Validator:
         return COLOR_ALIASES.get(str(c).strip().lower(), str(c).strip().lower())
 
     def _check_param_colors(self, params, where, rule):
-        if params is None:
+        if not params:
+            self.err(rule, f"{where} has no params (needs Blue/Ochre/Grey/Orange).")
             return False
         keys = {self.norm_color(k) for k in params.keys()}
         missing = [c for c in CANON_COLORS if c not in keys]
@@ -194,17 +195,29 @@ class Validator:
         if rec_shift and not ref_shift:
             self.err("shift_params_only_if_supported",
                      f"Engine '{eng_id}' has no shift layer; shift_params must be null.")
-        if eng_id == "dsynth":
-            if not self._check_param_colors(rec_shift, "DSynth shift layer", "dsynth_requires_shift"):
-                pass
+        if eng_id == "dsynth" and not rec_shift:
+            self.err("dsynth_requires_shift",
+                     "DSynth needs its SHIFT layer (OSC 2 / OSC 2 wav / ENV osc2 / FILTER) — "
+                     "shift_params is missing.")
+        elif rec_shift and ref_shift:
+            # Same checks as the main layer: all four colors, values, labels.
+            shift_def = {"params": ref_shift}
+            if self._check_param_colors(rec_shift, f"engine '{eng_id}' shift layer",
+                                        "shift_param_colors_complete"):
+                self._check_param_values(rec_shift, shift_def, "engine.shift")
+                self._check_labels(rec_shift, shift_def, "engine.shift")
 
         # labels match reference (engine)
         if engine_has_params:
             self._check_labels(eng.get("params"), engine_def, "engine")
 
         # envelope
-        env = r.get("envelope", {})
-        vshape = env.get("visual_shape", {})
+        env = r.get("envelope") or {}
+        vshape = env.get("visual_shape") or {}
+        for k in ("blue_attack", "ochre_decay", "grey_sustain", "orange_release"):
+            if not str(vshape.get(k) or "").strip():
+                self.err("envelope_complete",
+                         f"Envelope visual_shape.{k} is missing — every recipe needs all four ADSR cues.")
         for k, v in (vshape or {}).items():
             if isinstance(v, (int, float)) or (isinstance(v, str) and v.strip().isdigit()):
                 self.err("envelope_visual_only",
@@ -344,9 +357,13 @@ class Validator:
             expected = str((ref_params[color] or {}).get("label", "")).strip().upper()
             if not expected:
                 continue
+            if not got:
+                self.err("labels_match_reference",
+                         f"{where}.{color} has no label (reference: '{expected}').")
+                continue
             # tolerant: allow the recipe label to be a prefix/substring of the
             # reference label or vice-versa (handles "FREQ" vs "FREQ (FM AMOUNT)").
-            if got and got not in expected and expected not in got:
+            if got not in expected and expected not in got:
                 self.err("labels_match_reference",
                          f"{where}.{color} label '{got}' != reference '{expected}'.")
 

@@ -29,9 +29,13 @@ STOP = {"a", "an", "the", "and", "but", "or", "of", "to", "in", "for", "with",
         "really", "very", "so", "bit", "little", "make", "want", "i", "my", "me"}
 
 
+# Punctuation becomes a space (so "sad,lonely" -> "sad lonely"); hyphens are kept
+# so hyphenated aliases ("lo-fi") still match. Spaces are never deleted.
+_PUNCT_TO_SPACE = str.maketrans({c: " " for c in string.punctuation if c != "-"})
+
+
 def _norm(s: str) -> str:
-    s = s.lower().strip()
-    s = s.translate(str.maketrans("", "", string.punctuation.replace("-", " ")))
+    s = s.lower().strip().translate(_PUNCT_TO_SPACE)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -40,6 +44,11 @@ def _tokens(s: str):
 
 
 def load_taxonomy(path: Path = TAX_PATH):
+    if yaml is None:
+        raise SystemExit(
+            "PyYAML is required to read the vibe taxonomy. "
+            "Install it: uv pip install --system pyyaml (or pip install pyyaml)."
+        )
     with open(path) as f:
         return yaml.safe_load(f)
 
@@ -64,33 +73,49 @@ def resolve(text: str, tax: dict | None = None):
     if n in idx:
         return idx[n], "exact", 1.0
 
-    # 2) substring — longest matching alias wins
-    best, blen = None, 0
-    for alias, vid in idx.items():
-        if len(alias) >= 4 and alias in n and len(alias) > blen:
-            best, blen = vid, len(alias)
-    if best:
-        return best, "substring", min(1.0, blen / max(len(n), 1))
-
-    # 3) token overlap against aliases + emotion notes
     qtok = set(_tokens(text))
-    if not qtok:
-        return None, "no_match", 0.0
-    best, bscore = None, 0.0
+
+    # 2) substring — longest matching alias wins. Whole words only, so an alias
+    # never matches inside a longer word ("dark" must not hit "darkness").
+    padded = f" {n} "
+    sub, blen = None, 0
+    for alias, vid in idx.items():
+        if len(alias) >= 4 and f" {alias} " in padded and len(alias) > blen:
+            sub, blen = vid, len(alias)
+
+    # 3) token overlap against aliases + emotion notes. Ranked by how much of the
+    # query a vibe covers, then by how completely one of its aliases is matched
+    # (so "really sad" picks the vibe whose alias IS "sad", not one that merely
+    # contains "sad"), then by the number of alias words hit. File order never
+    # decides a match.
+    fuzzy, fkey = None, (0.0, 0.0, 0)
     for vid, entry in tax["vibes"].items():
-        hay = set()
-        for a in entry.get("aliases", []):
-            hay |= set(_tokens(a))
-        hay |= set(_tokens(entry.get("emotion_note", "")))
-        hay |= set(_tokens(vid.replace("_", " ")))
-        if not hay:
+        alias_toks = [set(_tokens(a)) for a in entry.get("aliases", [])]
+        alias_toks.append(set(_tokens(vid.replace("_", " "))))
+        alias_toks = [a for a in alias_toks if a]
+        alias_hay = set().union(*alias_toks) if alias_toks else set()
+        hay = alias_hay | set(_tokens(entry.get("emotion_note", "")))
+        if not hay or not qtok:
             continue
-        ov = len(qtok & hay)
-        score = ov / max(len(qtok), 1)
-        if score > bscore:
-            best, bscore = vid, score
-    if best and bscore >= 0.34:
-        return best, "fuzzy", round(bscore, 2)
+        cov = len(qtok & hay) / len(qtok)
+        completeness = max((len(qtok & a) / len(a) for a in alias_toks), default=0.0)
+        key = (cov, completeness, len(qtok & alias_hay))
+        if key > fkey:
+            fuzzy, fkey = vid, key
+
+    # A substring hit wins unless the fuzzy pick covers strictly more of the
+    # query ("hopeful melancholy" should not stop at the "melancholy" alias).
+    if sub:
+        sub_entry = tax["vibes"][sub]
+        sub_hay = set(_tokens(sub.replace("_", " ")))
+        for a in sub_entry.get("aliases", []):
+            sub_hay |= set(_tokens(a))
+        sub_hay |= set(_tokens(sub_entry.get("emotion_note", "")))
+        sub_cov = len(qtok & sub_hay) / len(qtok) if qtok else 1.0
+        if not (fuzzy and fuzzy != sub and fkey[0] > sub_cov):
+            return sub, "substring", min(1.0, blen / max(len(n), 1))
+    if fuzzy and fkey[0] >= 0.34:
+        return fuzzy, "fuzzy", round(fkey[0], 2)
     return None, "no_match", 0.0
 
 

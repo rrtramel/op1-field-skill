@@ -7,7 +7,7 @@ description: >
   mode with pad/bass/lead/engine language; trigger harmony mode with key/scale/chord/mood-
   for-a-song language ("melancholy but hopeful", "pirate adventure keys"). Both paths
   use constrained compilers — model never freehands recipe text or keyboard images.
-version: 3.5.0
+version: 3.5.1
 author: Remi Tramel (remingtontramel.com)
 license: MIT
 tags: [creative, music, synth, op1, teenage-engineering, sound-design, harmony, mobile]
@@ -21,8 +21,8 @@ tags: [creative, music, synth, op1, teenage-engineering, sound-design, harmony, 
 > context about the user or owner** — no names (beyond the existing author credit + dedication),
 > no quotes, career/employer/sales details, machine-specific paths beyond `~/.hermes/skills/...`,
 > no API keys, no third-person commentary about the user. Provenance notes stay in gitignored
-> private local notes. Before publish: `grep -rinE "api_key|secret|token|/home/|@|akash|gpu|sales|prospect|career"`
-> should surface nothing but synth terms. Repo = synth knowledge + code + the author's four
+> private local notes. Before publish: `grep -rinE "api_key|secret|token|/home/|@"` (plus any
+> personal terms of your own, kept in your private notes, not here) should surface nothing but synth terms. Repo = synth knowledge + code + the author's four
 > intentional credits (frontmatter author, README footer, dedication, LICENSE).
 
 **What it does:** Two modes for the OP-1 Field on your phone:
@@ -114,7 +114,7 @@ out instead of rendering.
 │   │                                           guide card (OP-1 24-key keyboard + chord cards). Phone layout v2.
 │   │                                           See references/harmony-renderer-notes.md + harmony-card-design.md.
 │   ├── op1_vibe_intent.py                    ← fuzzy alias resolver for taxonomy (exact→substring→tokens)
-│   ├── run_keys_tests.py                     ← 74 harmony checks (theory + taxonomy + render smoke + intent)
+│   ├── run_keys_tests.py                     ← 147 harmony checks (theory + spelling + taxonomy + render smoke + intent)
 │   └── run_tests.py                          ← compiles + checks all 23 example recipes
 └── output/
     └── training_log.jsonl                    ← vibe→recipe log (RAG/fine-tune corpus)
@@ -165,7 +165,7 @@ Harmony path (when routed there):
 python3 scripts/op1_keys.py --vibe "…" [-o /tmp/op1_guide.png]
 # optional transpose: --root G
 # deliver: include MEDIA:/tmp/op1_guide.png in the reply (Telegram native photo)
-python3 scripts/run_keys_tests.py   # 74 checks — run after any keys/taxonomy edit
+python3 scripts/run_keys_tests.py   # 147 checks — run after any keys/taxonomy edit
 ```
 If `op1_vibe_intent.resolve()` returns no match: pick the nearest `vibe_id` from
 `references/op1_vibe_taxonomy.yaml` (or a documented transpose of one), emit a JSON
@@ -469,7 +469,8 @@ params and screen behavior, and offer to compile a recipe.
   `recipe_eligible: false`; validator rejects Amp recipes. Screen numbers are bare (no `%`).
 - **Improve via better descriptors and dial cues, not feature creep.** Map adjectives to real
   params; refine visual dialing guidance. Skip firmware tours, MIDI deep-dives, and integrations.
-- **PyYAML:** compiler prefers PyYAML, falls back to JSON. Install `pyyaml` or pass `.json`.
+- **PyYAML is required.** The compiler reference and the vibe taxonomy are YAML. A recipe
+  object may be passed as `.json`, but the reference still needs PyYAML to load.
 - **Correction macro field name: `screen_action`** (not `screen_screen_action` or `action`).
   Renderer reads `m.get("screen_action","")`. Match the schema and example recipes.
 
@@ -548,8 +549,9 @@ checks the final spec regardless of where it came from.
 - `scripts/op1_vibe_intent.py` — fuzzy alias resolver (exact → substring →
   token-overlap). Returns `None` on no match; the LLM caller picks the nearest
   vibe_id from the taxonomy and re-runs. Never invents harmony.
-- `scripts/run_keys_tests.py` — 74 checks: quality tables vs derived interval
-  math, chord spelling battery, validator rejections, taxonomy integrity,
+- `scripts/run_keys_tests.py` — 147 checks: quality tables vs derived interval
+  math, chord + scale spelling battery, validator rejections, taxonomy integrity
+  (numeral case matches chord quality; unaccidentalled chords stay in the scale),
   render smoke tests, intent battery.
 
 **Usage:**
@@ -572,10 +574,13 @@ python3 scripts/run_keys_tests.py
 
 - **The OP-1 keyboard starts on F, not C.** Device layout: two octaves starting at F.
   A renderer that assumes C-to-C draws the wrong keyboard. Verify against device layout.
-- **Diatonic quality wins over roman-numeral case.** Lowercase `vii` does NOT
-  mean "minor" — degree 7 in major is `dim` per the table. The case hint only
-  applies to chromatic (accidentalled) chords. Caught by the test battery
-  before it shipped.
+- **Numeral case vs diatonic quality.** Lowercase means minor OR diminished,
+  uppercase means major OR augmented — so `vii` in major is Bdim (table wins) and
+  `III` in harmonic minor is aug. When case and table DISAGREE on major vs minor,
+  the numeral names a borrowed chord and wins: `V` in A aeolian is E major (the
+  harmonic-minor dominant), never Em labelled "V". So write taxonomy numerals in
+  the right case — `II` in Lydian, not `ii` (that would spell a minor chord
+  outside the mode; the test battery rejects it).
 - **Accidentals follow the MAJOR-scale convention.** `bVI` in A minor = F
   natural (A major's VI is F#, flat once = F). Standard pop/film roman analysis.
 - **Pentatonic scales don't carry tertian harmony.** A 5-tone scale's tones
@@ -583,9 +588,12 @@ python3 scripts/run_keys_tests.py
   against the parent mode (major / aeolian) via `PENT_PARENT`. The pentatonic
   still lights on the keyboard — the chord strip just uses the parent's
   roman numerals.
-- **Sharp/flat spelling derives from the ROOT's key signature, not the mode
-  family.** A dorian spells F# (A minor has no flats); Bb major spells Eb;
-  D aeolian spells Bb. Getting this wrong makes the card look amateur.
+- **Spelling is by letter name.** Each scale step takes the next letter from the
+  root as written, so every mode gets its real key signature: A dorian spells F#,
+  G dorian spells Bb, D phrygian spells Eb, D harmonic minor spells Bb AND C#.
+  Chromatic chords are spelled the same way (`bVII` in C = Bb). Theoretical keys
+  move to their enharmonic twin (`A# major` → Bb major); F# vs Gb major keep
+  the user's spelling. Getting this wrong makes the card look amateur.
 - **The reference song is the evidence.** Every taxonomy entry ships with a
   citation; the card prints it. If you can't cite a real track that documents
   the vibe→harmony link, the entry doesn't belong in the taxonomy. Same
@@ -598,11 +606,11 @@ python3 scripts/run_keys_tests.py
   footer; canvas ~1080×1120. Edit `scripts/op1_keys.py` only — never freehand a keyboard.
   See `references/harmony-card-design.md`. Re-check with native vision after design edits.
 
-- **Theory bugs caught by the keys test battery before ship.** Roman-numeral
-  case must NOT override diatonic quality (`vii` in major = Bdim, not Bm).
-  Accidentals are relative to the MAJOR scale (`bVI` in A minor = F). Pentatonics
-  don't stack tertian chords — spell progressions via `PENT_PARENT`. Sharp/flat
-  spelling comes from the ROOT's key signature (A dorian → F#, not Gb). Run
+- **Theory rules the keys test battery enforces.** Numeral case only overrides
+  the table when they disagree on major vs minor (`vii` in major = Bdim, `V` in
+  minor = major V). Accidentals are relative to the MAJOR scale (`bVI` in A minor
+  = F). Pentatonics don't stack tertian chords — spell progressions via
+  `PENT_PARENT`. Spelling is letter-based (G dorian → Bb, not A#). Run
   `python3 scripts/run_keys_tests.py` after ANY theory or taxonomy edit.
 - **Vision-capable review for card pixels.** Theory/code can land without vision; pixel QA of the PNG needs a vision-capable model or a human.
 
@@ -611,8 +619,10 @@ python3 scripts/run_keys_tests.py
 MIT licensed (`LICENSE` + `README.md` at root). Notes for redistributors:
 
 - **Data files are source-neutral.** Facts only (param names, ranges, screen behavior).
-- **Multi-file skill — install via tap or clone, not a raw `SKILL.md` URL.** A raw URL drops
-  `references/` and `scripts/` and breaks the compilers.
+- **Multi-file skill — install by clone or `hermes skills install <raw SKILL.md URL>`.** The
+  Hermes CLI install is multi-file aware; a plain download of `SKILL.md` alone drops
+  `references/` and `scripts/` and breaks the compilers. `hermes skills tap add` +
+  install-by-name does not resolve a root-layout repo (Hermes v0.20.6) — see README.
 - **Model-agnostic.** Nothing hardwired to a specific LLM.
 - **Before publishing changes:** `python3 scripts/run_tests.py`,
   `python3 scripts/op1_compile.py --selftest`, `python3 scripts/run_keys_tests.py`.

@@ -117,13 +117,36 @@ def parse_roman(tok: str):
 PENT_PARENT = {"minor_pentatonic": "aeolian", "major_pentatonic": "major"}
 
 
-def chord_for_root_degree(key_root_pc, scale_pcs, scale_key, degree, acc, explicit_q, prefer_flats):
+def resolve_quality(table_q: str, explicit_q: str) -> str:
+    """Decide a diatonic chord's quality from the scale table + the numeral.
+
+    The numeral's case is a loose hint: lowercase may mean minor OR diminished
+    ("vii" in major is Bdim), uppercase may mean major OR augmented ("III" in
+    harmonic minor is aug). So the table wins while the two agree on major vs
+    minor. When they DISAGREE the numeral names a borrowed chord and wins:
+    "V" in aeolian is the harmonic-minor dominant (E major in A minor), not Em.
+    An explicit 'dim'/'aug' suffix always wins.
+    """
+    if explicit_q in ("dim", "aug"):
+        return explicit_q
+    numeral_major = explicit_q == "maj"
+    table_major = table_q in ("maj", "aug")
+    return table_q if numeral_major == table_major else explicit_q
+
+
+def chord_for_root_degree(key_root_pc, scale_pcs, scale_key, degree, acc, explicit_q,
+                          prefer_flats, root_name: str | None = None):
     """Spell a chord from a roman numeral against a key.
 
     Diatonic (acc == 0): root from the scale (or the pentatonic's PARENT mode),
-    quality from the quality table. Chromatic (acc != 0): root = MAJOR-scale
+    quality from resolve_quality(). Chromatic (acc != 0): root = MAJOR-scale
     degree pitch of the key root + acc (standard roman convention: bVI in minor
     = VI-in-major flattened once — e.g. bVI in A minor = F natural).
+
+    Naming: with root_name (the key's root as written, e.g. "Bb"), the chord
+    root is spelled by letter — the letter `degree - 1` steps above the key's
+    letter — so bVII in C is Bb and the vii in D harmonic minor is C#.
+    Without it, prefer_flats picks one accidental for every name.
     """
     if scale_key in PENT_PARENT:
         parent = PENT_PARENT[scale_key]
@@ -132,7 +155,7 @@ def chord_for_root_degree(key_root_pc, scale_pcs, scale_key, degree, acc, explic
     quals = QUALITY.get(scale_key, QUALITY["natural_minor"])
     if acc == 0:
         root_pc = scale_pcs[degree - 1]
-        q = quals[degree - 1]
+        q = resolve_quality(quals[degree - 1], explicit_q)
     else:
         major_degree_pitch = (key_root_pc + SCALES["major"][degree - 1]) % 12
         root_pc = (major_degree_pitch + acc) % 12
@@ -140,7 +163,12 @@ def chord_for_root_degree(key_root_pc, scale_pcs, scale_key, degree, acc, explic
     third = 4 if q in ("maj", "aug") else 3
     fifth = 7 if q in ("maj", "min") else (8 if q == "aug" else 6)
     tones = {root_pc, (root_pc + third) % 12, (root_pc + fifth) % 12}
-    name = display_name(root_pc, prefer_flats) + QUAL_SUFFIX[q]
+    if root_name is not None:
+        letter = LETTERS[(LETTERS.index(root_name[0].upper()) + degree - 1) % 7]
+        root_txt = spell_pc(root_pc, letter, prefer_flat=acc < 0 or "b" in root_name[1:])
+    else:
+        root_txt = display_name(root_pc, prefer_flats)
+    name = root_txt + QUAL_SUFFIX[q]
     return root_pc, q, name, tones
 
 
@@ -155,32 +183,78 @@ def display_name(pc: int, prefer_flats: bool) -> str:
 
 
 # ----------------------------------------------------------------------
+# Letter-based spelling — every scale step gets the next letter name, so a
+# key never mixes sharps and flats (G dorian has Bb, D harmonic minor has
+# Bb AND C#). A single sharps-or-flats switch cannot spell those correctly.
+# ----------------------------------------------------------------------
+LETTERS = ["C", "D", "E", "F", "G", "A", "B"]
+LETTER_PC = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+# Scale-step index (0-6) of each pentatonic note within its parent mode.
+PENT_STEPS = {"major_pentatonic": [0, 1, 2, 4, 5], "minor_pentatonic": [0, 2, 3, 4, 6]}
+
+
+def spell_pc(pc: int, letter: str, prefer_flat: bool = False) -> str:
+    """Name pitch class `pc` using `letter`. A double accidental (rare: e.g.
+    F## in G# harmonic minor) falls back to the simpler enharmonic name."""
+    diff = (pc - LETTER_PC[letter] + 6) % 12 - 6   # -6..5
+    if diff == 0:
+        return letter
+    if diff == 1:
+        return letter + "#"
+    if diff == -1:
+        return letter + "b"
+    return display_name(pc, prefer_flat)
+
+
+SHARP_TO_FLAT_ROOT = {v: k for k, v in FLAT_TO_SHARP.items()}
+_ODD = {"B#", "E#", "Cb", "Fb"}
+
+
+def _spelling_cost(names, pcs, root_name, scale):
+    """Readability cost: a double accidental (fell back to a plain name, so the
+    letter sequence breaks) costs 2; B#/E#/Cb/Fb cost 1."""
+    steps = PENT_STEPS.get(scale, range(len(pcs)))
+    base = LETTERS.index(root_name[0].upper())
+    cost = 0
+    for nm, st in zip(names, steps):
+        if nm[0] != LETTERS[(base + st) % 7]:
+            cost += 2
+        elif nm in _ODD:
+            cost += 1
+    return cost
+
+
+def practical_root(root_name: str, scale: str) -> str:
+    """Keep the root as written unless its enharmonic twin spells the scale
+    strictly more readably — "A# major" (B#, C##, E#, F##, G##) becomes Bb major.
+    F# major vs Gb major tie, so the user's spelling is kept."""
+    root = FLAT_TO_SHARP.get(root_name, root_name)
+    twin = FLAT_TO_SHARP.get(root_name) or SHARP_TO_FLAT_ROOT.get(root_name)
+    if not twin:
+        return root_name
+    pcs = spell_scale(root, scale)
+    mine = _spelling_cost(spell_scale_names(root_name, scale), pcs, root_name, scale)
+    theirs = _spelling_cost(spell_scale_names(twin, scale), pcs, twin, scale)
+    return twin if theirs < mine else root_name
+
+
+def spell_scale_names(root_name: str, scale: str):
+    """Letter-correct note names for the scale, starting from root_name as written."""
+    root = FLAT_TO_SHARP.get(root_name, root_name)
+    pcs = spell_scale(root, scale)
+    steps = PENT_STEPS.get(scale, range(len(pcs)))
+    base = LETTERS.index(root_name[0].upper())
+    flat_hint = "b" in root_name[1:]
+    return [spell_pc(pc, LETTERS[(base + st) % 7], flat_hint) for pc, st in zip(pcs, steps)]
+
+
+# ----------------------------------------------------------------------
 # Keyboard geometry — OP-1 Field: 24 keys, F..E
 # ----------------------------------------------------------------------
 # White sequence F G A B C D E F G A B C D E ; blacks sit between
 WHITES = ["F", "G", "A", "B", "C", "D", "E"] * 2
 # black after white index i? pattern per octave F# G# A# _ C# D# _
 BLACK_AFTER = {0: "F#", 1: "G#", 2: "A#", 4: "C#", 5: "D#", 7: "F#", 8: "G#", 9: "A#", 11: "C#", 12: "D#"}
-KB_LOW, KB_HIGH = N2I["F"], N2I["E"]  # wraps: F..E ascending within one octave numbering
-
-
-def kb_key_positions(x0, y0, w, h):
-    """Return list of (pc, is_black, x, y, kw, kh) for the 24-key OP-1 bed."""
-    wk = w / 14.0
-    bk_w, bk_h = wk * 0.62, h * 0.62
-    keys = []
-    octave = 0
-    for i, name in enumerate(WHITES):
-        pc = (N2I[name] + 12 * octave) % 12 if False else N2I[name]
-        keys.append((N2I[name], False, x0 + i * wk, y0, wk, h))
-        if i == 6:
-            octave = 1
-    octave = 0
-    for i in range(14):
-        if i in BLACK_AFTER:
-            name = BLACK_AFTER[i]
-            keys.append((N2I[name], True, x0 + (i + 1) * wk - bk_w / 2, y0, bk_w, bk_h))
-    return keys
 
 
 def draw_keyboard(d: ImageDraw.ImageDraw, box, lit_pcs: set, root_pc: int,
@@ -269,21 +343,19 @@ def render_guide(obj: dict, out_path: str):
     scale_key = obj["scale"].lower().replace(" ", "_")
     progression = obj["progression"]
     reference = obj.get("reference", "")
-    # Sharp/flat spelling: derive from the ROOT's home key signature, not the mode.
-    # Flat-side roots (F and all flat keys) spell with flats; everything else sharps.
-    # So A dorian spells F# (not Gb); Bb major spells Bb; D minor spells Bb.
-    FLAT_SIDE_ROOTS = {"F", "A#"}  # F major and all flat-key roots (Bb=A#, Eb=D#, etc.)
-    if "prefer_flats" in obj:
-        prefer_flats = obj["prefer_flats"]
-    else:
-        flat_key = ("b" in obj["root"]) or root in FLAT_SIDE_ROOTS
-        minor_flat = (scale_key in ("aeolian", "natural_minor") and root in ("D", "G", "C"))
-        prefer_flats = flat_key or minor_flat
-    root_disp = display_name(N2I[root], prefer_flats)
-
+    # Spelling: by letter name from the root AS WRITTEN (so "Bb" stays Bb and
+    # "A#" stays A#), giving each key its proper signature — G dorian spells Bb,
+    # D harmonic minor spells Bb and C#. An explicit prefer_flats in the spec
+    # still forces one accidental style for every name.
+    root_name = practical_root(obj["root"], scale_key)
+    forced = obj.get("prefer_flats")
     scale_pcs = spell_scale(root, scale_key)
     root_pc = N2I[root]
-    scale_names = [display_name(pc, prefer_flats) for pc in scale_pcs]
+    if forced is None:
+        scale_names = spell_scale_names(root_name, scale_key)
+    else:
+        scale_names = [display_name(pc, forced) for pc in scale_pcs]
+    root_disp = scale_names[0]
 
     # spell progression chords
     # Accidentals follow standard roman-numeral convention: relative to the MAJOR
@@ -293,7 +365,8 @@ def render_guide(obj: dict, out_path: str):
     for tok in progression:
         deg, acc, q = parse_roman(tok)
         c_root, qual, c_name, tones = chord_for_root_degree(
-            root_pc, scale_pcs, scale_key, deg, acc, q, prefer_flats)
+            root_pc, scale_pcs, scale_key, deg, acc, q, bool(forced),
+            root_name=None if forced is not None else root_name)
         chords.append({
             "roman": tok,
             "name": c_name,
